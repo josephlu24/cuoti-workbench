@@ -1,7 +1,7 @@
 # 初中生错题本工作台
 
 面向福州初中生的错题收集与复习工作台，纯静态响应式 Web App（手机 / iPad / 笔记本通用）。
-线上地址：https://cjwx-bot.github.io/cuoti-workbench/
+线上地址：https://github.com/josephlu24/cuoti-workbench
 
 ## 功能
 - 错题库：拍照/相册选图录入、增删改查、难度/错因筛选、关键词搜索
