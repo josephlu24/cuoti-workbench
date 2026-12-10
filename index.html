@@ -134,7 +134,31 @@ body{
 .cam-row{text-align:center;margin-top:8px}
 .cam-btn{border:1px solid var(--line);background:#fff;color:var(--blue);border-radius:10px;padding:8px 16px;font-size:13px;cursor:pointer}
 .cam-btn:active{background:var(--blue-l)}
-.preview-img{width:100%;border-radius:12px;margin-top:10px;display:block}
+.preview-img{width:100%;border-radius:12px;display:block}
+.preview-wrap{position:relative;margin-top:10px}
+
+/* 题干内嵌题图：由照片裁剪而来，保留原图样式，不做重绘 */
+.qfig{display:block;max-width:100%;height:auto;margin:8px auto;border:1px solid var(--line);border-radius:10px;background:#fff}
+.qfig-miss{display:inline-block;font-size:12px;color:var(--orange);background:#fff7e6;border:1px dashed var(--orange);border-radius:8px;padding:2px 8px;margin:4px 0;line-height:1.5}
+
+/* 手动框选题中图形 */
+#crop-layer{position:absolute;top:0;right:0;bottom:0;left:0;cursor:crosshair;touch-action:none;background:rgba(43,90,237,.05);border-radius:12px}
+#crop-box{position:absolute;border:2px dashed var(--blue);background:rgba(43,90,237,.16);display:none;pointer-events:none}
+.crop-tip{font-size:12px;color:var(--blue-d);background:var(--blue-l);border-radius:10px;padding:8px 10px;margin-top:8px;line-height:1.55}
+.crop-row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;align-items:center}
+
+/* 学科 / 年级 自动判定标签 */
+.chip-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;align-items:center}
+.chip{border:1px solid var(--line);background:#fff;color:var(--muted);border-radius:999px;padding:6px 14px;font-size:13px;cursor:pointer;font-family:inherit}
+.chip.small{padding:4px 11px;font-size:12px}
+.chip.on{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.chip:active{transform:scale(.95)}
+.chip-sep{width:1px;height:16px;background:var(--line);margin:0 4px;display:inline-block}
+.auto-hint{font-size:11px;color:#285a9e;background:var(--blue-l);border-radius:10px;padding:8px 10px;line-height:1.6;margin-top:6px}
+.classify-actions{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}
+.chk-row{display:flex;align-items:flex-start;gap:6px;font-size:12px;color:var(--muted);margin-top:8px;line-height:1.5;cursor:pointer}
+.chk-row input{width:16px;height:16px;margin-top:2px;flex-shrink:0}
+.b-grade{background:#f0f5ff;color:#1d39c4;border:1px solid #d6e4ff}
 .ocr-bar{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
 .btn{border:0;border-radius:11px;padding:11px 18px;font-size:14px;font-weight:600;cursor:pointer;transition:opacity .12s}
 .btn:disabled{opacity:.5;cursor:not-allowed}
@@ -271,6 +295,8 @@ body{
       <input id="f-keyword" type="search" placeholder="搜索题干 / 知识点 / 答案" oninput="App.renderList()">
       <select id="f-diff-filter" onchange="App.renderList()"><option value="">全部难度</option></select>
       <select id="f-error" onchange="App.renderList()"><option value="">全部错因</option></select>
+      <select id="f-subj-filter" onchange="App.renderList()"><option value="">全部学科</option></select>
+      <select id="f-grade-filter" onchange="App.renderList()"><option value="">全部年级</option></select>
     </div>
 
     <div id="list-area"></div>
@@ -289,10 +315,24 @@ body{
         <input type="file" id="file-img" accept="image/*" class="hidden" onchange="App.onImage(event)">
         <div class="cam-row"><button type="button" class="cam-btn" onclick="document.getElementById('file-cam').click()">📷 直接拍照 / 选本机图片</button></div>
         <input type="file" id="file-cam" accept="image/*" class="hidden" onchange="App.onImage(event)">
-        <img id="preview" class="preview-img hidden" onclick="App.previewImg()">
+        <div id="preview-wrap" class="preview-wrap hidden">
+          <img id="preview" class="preview-img" onclick="App.previewImg()">
+          <div id="crop-layer" class="hidden"><div id="crop-box"></div></div>
+        </div>
+        <div id="crop-tip" class="crop-tip hidden">在照片上按住拖动（手机用手指），框住题目里的图形 —— 几何图、函数图象、电路图、实验装置图、统计表等；松手后图形会<b>按原样</b>插入题干。
+          <button type="button" class="btn btn-mini" onclick="App.cancelCrop()">取消框选</button>
+        </div>
         <div class="ocr-bar">
-          <button class="btn btn-primary" id="vision-btn" onclick="App.runVisionOCR()">视觉识别题干（推荐·识别分数公式）</button>
-          <button class="btn btn-ghost" id="ocr-cloud-btn" onclick="App.runCloudOCR()">普通云端识别</button>
+          <button class="btn btn-primary" id="vision-btn" onclick="App.runVisionOCR()">视觉识别（文字转富文本 + 保留题中图形）</button>
+          <button class="btn btn-ghost" id="ocr-cloud-btn" onclick="App.runCloudOCR()">纯文字识别（不保图形）</button>
+        </div>
+        <label class="chk-row" for="opt-figures">
+          <input type="checkbox" id="opt-figures" checked>
+          保留题中图形：识别后自动定位几何图 / 函数图象 / 统计图表 / 电路与实验装置图，裁剪成小图<b>按原样</b>嵌进题干（不做重绘，不丢标注）
+        </label>
+        <div class="crop-row">
+          <button type="button" class="btn btn-ghost" onclick="App.startCrop()">✂ 手动框选题中图形</button>
+          <span class="field-tip">自动定位不满意时，用这个把图形框出来插入题干</span>
         </div>
         <div class="vision-cfg" id="vision-cfg">
           <div class="ocr-cfg-row">
@@ -302,7 +342,7 @@ body{
               <option value="Qwen/Qwen3-VL-30B-A3B-Instruct">Qwen3-VL-30B（免费·更准）</option>
             </select>
           </div>
-          <div class="ocr-cfg-tip">视觉模型能正确识别分数、根号等数学版式，已接入服务端安全代理，无需填写任何 Key，直接识别即可。<span style="color:#8f959e">（版本 20261129f）</span></div>
+          <div class="ocr-cfg-tip">视觉模型能正确识别分数、根号等版式；题干里的<b>文字转成可编辑富文本</b>，<b>图形保留原样</b>（裁剪嵌入，不重绘）。已接入服务端安全代理，无需填写任何 Key。<span style="color:#8f959e">（版本 20261210a）</span></div>
           <div class="ocr-cfg-row" style="margin-top:6px">
             <button class="btn btn-mini" onclick="App.diagnoseVision()">识别不了？点此网络自检</button>
           </div>
@@ -364,7 +404,7 @@ body{
             <button class="btn btn-ghost" onclick="App.applyOCR(true)">追加到题干</button>
             <button class="btn btn-primary" onclick="App.applyOCR(false)">填入题干</button>
           </div>
-          <div class="ocr-tip">提示：云端 OCR 对分数、根号等复杂版式识别有限，请用上方符号面板手动补正。</div>
+          <div class="ocr-tip">提示：这里是纯文本校对区，改完点「填入题干」。分数、根号等版式请用视觉识别（自动转成上下结构）；题干里的图形以图片形式保留，不在文本中出现。</div>
         </div>
       </div>
 
@@ -380,6 +420,16 @@ body{
           <button type="button" onmousedown="event.preventDefault();App.richCmd('removeFormat')" title="清除格式">⌫</button>
         </div>
         <div id="f-question" class="rich-editor" contenteditable="true" data-placeholder="输入 / 粘贴题干（支持 HTML 格式），或拍照后点云端识别，全部内容会自动填到这里…"></div>
+      </div>
+
+      <div class="field">
+        <label>学科与年级 <span class="field-tip">识别或输入题干后自动判定（按人教版教材分册），点标签可修改</span></label>
+        <div class="chip-row" id="f-subject-chips"></div>
+        <div class="chip-row" id="f-grade-chips"></div>
+        <div class="classify-actions">
+          <button type="button" class="btn btn-mini" onclick="App.reclassify()">按题干重新判定</button>
+        </div>
+        <div class="auto-hint" id="classify-hint"></div>
       </div>
 
       <div class="field-row">

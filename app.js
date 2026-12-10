@@ -20,6 +20,233 @@
   var VISION_PROXY_TOKEN = 'cuoti-vision-2026'; // 代理共享口令（非密钥，仅挡随意扫接口的陌生人，与云函数一致）
   var VISION_MODELS = ['Qwen/Qwen3-VL-8B-Instruct', 'Qwen/Qwen3-VL-30B-A3B-Instruct'];
   var VISION_CONSENT_STORAGE = 'cuoti-vision-consent';
+  // 题中图形保真：裁剪参数（控制 localStorage 体积）
+  var FIG_MAX_SIDE = 720;          // 单个图形最长边像素
+  var FIG_TARGET_KB = 120;         // 单个图形目标体积
+  var FIG_PAD_X = 0.035, FIG_PAD_Y = 0.05; // 裁剪框四周留白（占图片宽/高比例）
+  // 学科与年级（人教版）自动识别
+  var SUBJECTS_MAIN = ['语文','数学','英语','物理','化学','生物','地理'];
+  var GRADES = ['初一','初二','初三'];
+  var GRADE_TERMS = ['上册','下册'];
+
+  /* ============ 自动识别：学科 + 人教版年级（纯本机规则，不联网、不上传） ============ */
+  /* 词库按人教版（PEP / 统编版）初中教材分册：'初一上'=七年级上册、'初二下'=八年级下册……
+     每个分册两组词：s=该册独有知识点/篇目（强信号，计 2 分）；w=本学科常见主题词（弱信号，计 1 分）。
+     判定为「就近取最强分册」，个别学校教学进度/版本差异会导致偏差，因此结果一律允许手动改。 */
+  var GRADE_LEX = {
+    '数学': {
+      '初一上': { s:'有理数|相反数|绝对值|数轴|科学记数法|有理数的加减|有理数的乘除|乘方|单项式|多项式|合并同类项|去括号|一元一次方程|移项|去分母|几何图形初步|射线|线段|余角|补角|角的比较|展开图|正方体', w:'正数|负数|整数|分数|整式|方程|角|绝对值' },
+      '初一下': { s:'对顶角|邻补角|垂线|平行线|内错角|同位角|同旁内角|命题与证明|平移|实数|算术平方根|平方根|立方根|无理数|平面直角坐标系|象限|二元一次方程组|代入消元|加减消元|不等式|一元一次不等式|解集|频数|直方图|散点图', w:'坐标|不等式组|方程组|平行|垂直' },
+      '初二上': { s:'三角形的边|三角形的高|三角形的中线|角平分线|多边形内角和|全等三角形|全等|SSS|SAS|ASA|AAS|HL|等腰三角形|等边三角形|三线合一|轴对称|垂直平分线|含30|同底数幂|幂的乘方|积的乘方|整式的乘法|平方差公式|完全平方公式|因式分解|提公因式|分式|分式方程|增根|最简公分母|零指数幂|负整数指数幂', w:'三角形|全等|分式|因式分解|对称' },
+      '初二下': { s:'二次根式|最简二次根式|勾股定理|逆定理|平行四边形|矩形|菱形|正方形|三角形中位线|一次函数|正比例函数|待定系数法|加权平均数|中位数|众数|方差|标准差|数据的分析', w:'函数|图象|四边形|平均数' },
+      '初三上': { s:'一元二次方程|配方法|求根公式|判别式|根与系数的关系|韦达|二次函数|抛物线|对称轴|顶点坐标|最大利润|中心对称|旋转|圆心角|垂径定理|圆周角|切线|弧长|扇形|圆锥侧面积|正多边形与圆|概率初步|频率估计概率|树状图|列表法', w:'圆|概率|二次|旋转' },
+      '初三下': { s:'反比例函数|相似三角形|相似比|位似|比例线段|黄金分割|锐角三角函数|解直角三角形|仰角|俯角|三视图|主视图|左视图|俯视图|投影|盲区', w:'相似|三角函数|视图' }
+    },
+    '语文': {
+      '初一上': { s:'春|济南的冬天|雨的四季|观沧海|天净沙·秋思|咏雪|陈太丘与友期行|世说新语|从百草园到三味书屋|阿长与|再塑生命的人|论语十二章|诫子书|狼|朝花夕拾|西游记|皇帝的新装|天上的街市|寓言四则', w:'散文|记叙文|修辞|比喻' },
+      '初一下': { s:'邓稼先|说和做|回忆鲁迅先生|黄河颂|老山界|骆驼祥子|海底两万里|钢铁是怎样|孙权劝学|木兰诗|卖油翁|驿路梨花|带上眼睛去看沙漠|陋室铭|爱莲说|登飞来峰|游山西村|己亥杂诗|活板|太空一日', w:'说明文|人物形象|文言' },
+      '初二上': { s:'消息二则|首届诺贝尔奖|背影|白杨礼赞|中国石拱桥|苏州园林|蝉|孟子三章|愚公移山|周亚夫军细柳|庭中有奇树|春望|使至塞上|渡荆门送别|饮酒其五|记承天寺夜游|答谢中书书|三峡|红星照耀中国|昆虫记|浣溪沙|富贵不能淫', w:'新闻|传记|写景|托物言志' },
+      '初二下': { s:'社戏|回延安|安塞腰鼓|桃花源记|小石潭记|核舟记|北冥就有鱼|大道之行|石壕吏|茅屋为秋风所破歌|卖炭翁|庄子二则|礼记二则|马说|最后一次讲演|钢铁是怎样炼成的|傅雷家书|关雎|蒹葭|式微|送杜少府', w:'游记|古诗文|演讲' },
+      '初三上': { s:'沁园春·雪|我爱这土地|乡愁|你是人间的四月天|我看|敬业与乐业|就英法联军远征中国|论教养|岳阳楼记|醉翁亭记|湖心亭看雪|行路难|酬乐天扬州初逢席上见赠|水调歌头|智取生辰纲|三顾茅庐|刘姥姥进大观园|故乡|我的叔叔于勒|孤独之旅', w:'议论文|论据|论证|小说' },
+      '初三下': { s:'祖国啊我亲爱的祖国|梅岭三章|断章|风雨吟|鱼我所欲也|唐雎不辱使命|送东阳马生序|曹刿论战|邹忌讽齐王纳谏|出师表|十五从军征|白雪歌送武判官归京|南乡子|过零丁洋|山坡羊|临江仙|变色龙|简·爱|儒林外史|屈原', w:'驳论文|古典小说|戏剧' }
+    },
+    '英语': {
+      '初一上': { s:'be动词|this is|these are|名词所有格|第三人称单数|一般现在时|可数名词复数|What time|How much|How many|There is|情态动词can', w:'一般现在|物主代词|疑问词' },
+      '初一下': { s:'现在进行时|would like|There be|祈使句|情态动词 must|现在分词|频率副词|usually|already', w:'现在进行|能力|问路' },
+      '初二上': { s:'一般将来时|will be going to|if 引导|形容词比较级|最高级|as...as|could you|动词不定式|动名词|because of', w:'比较级|将来时|不定式' },
+      '初二下': { s:'一般过去时|不规则动词|现在完成时|since|for|already|yet|情态动词 should|反意疑问|so that|结果状语', w:'过去时|完成时|情态动词' },
+      '初三上': { s:'宾语从句|定语从句|被动语态|过去进行时|used to|情态动词表推测|must be|感叹句|现在完成时的被动|短语动词', w:'从句|被动|完成时' },
+      '初三下': { s:'定语从句|who whom which that|构词法|虚拟语气|间接引语|由 that 引导', w:'从句|语态|语法综合' }
+    },
+    '物理': {
+      '初二上': { s:'机械运动|参照物|匀速直线|速度公式|声现象|音调|响度|音色|超声波|次声波|熔化|凝固|汽化|蒸发|沸腾|液化|升华|凝华|晶体|沸点|光的直线传播|光的反射|反射定律|平面镜成像|光的折射|色散|凸透镜|凹透镜|焦距|会聚|实像|虚像|照相机|投影仪|放大镜|质量与密度|天平|量筒', w:'速度|物态|光|透镜|密度' },
+      '初二下': { s:'力的示意图|弹力|重力|g=9.8|摩擦力|牛顿第一定律|惯性|二力平衡|压强|p=F|液体压强|大气压|托里拆利|流体压强|流速|浮力|阿基米德|漂浮|悬浮|下沉|杠杆|力臂|滑轮组|机械效率|功|功率|动能|重力势能|机械能', w:'力|压强|浮力|功|机械' },
+      '初三上': { s:'分子动理论|扩散现象|内能|热传递|比热容|Q=cm|热值|四冲程|热机效率|摩擦起电|电荷|电流|电压|电阻|滑动变阻器|串联|并联|欧姆定律|电功|电能表|电功率|额定功率|焦耳定律|测量小灯泡', w:'电流|电压|电阻|电功率|内能' },
+      '初三下': { s:'家庭电路|三线|空气开关|试电笔|磁场|磁感线|电磁铁|通电导体受力|电磁感应|发电机|电动机|电磁波|光纤通信|核能|太阳能|能源与可持续发展', w:'电与磁|信息|能源' }
+    },
+    '化学': {
+      '初三上': { s:'空气的成分|氧气性质|测定空气中氧气|高锰酸钾|催化剂|分子|原子|离子|元素|元素周期表|原子结构示意图|化合价|化学式|相对分子质量|质量守恒定律|化学方程式|配平|碳的单质|金刚石|石墨|一氧化碳|二氧化碳制取|燃烧条件|灭火原理|化石燃料', w:'物质|反应|元素|化学式' },
+      '初三下': { s:'金属材料|合金|金属活动性顺序|置换反应|铁的锈蚀|溶液|溶质|溶解度曲线|结晶|乳化|溶质质量分数|酸|盐酸|硫酸|碱|氢氧化钠|pH|石蕊|酚酞|中和反应|盐|复分解反应|化肥|有机物|蛋白质|合成材料|环境污染', w:'溶液|酸碱盐|沉淀|气体' }
+    },
+    '生物': {
+      '初一上': { s:'生物的特征|生物圈|生态系统|食物链|食物网|显微镜|目镜|物镜|细胞壁|细胞膜|叶绿体|线粒体|细胞分裂|细胞分化|组织|器官|系统|光合作用|呼吸作用|蒸腾作用|气孔|根吸水|花的结构|传粉|受精|果实和种子', w:'细胞|生物|生态|植物' },
+      '初一下': { s:'消化|消化酶|小肠|吸收|血液循环|心脏|肺泡|吸气|呼气|肾单位|尿液形成|维生素缺乏|青春期|激素|神经系统|反射弧', w:'人体|营养|呼吸|循环' },
+      '初二上': { s:'动物的运动|骨|关节|骨骼肌|先天性行为|学习行为|社会行为|细菌|真菌|病毒|抗生素|发酵|食品保存|生物多样性|分类单位|界门纲目科属种', w:'动物|微生物|分类' },
+      '初二下': { s:'生殖和发育|不完全变态|完全变态|两栖|扦插|嫁接|基因|DNA|染色体|显性|隐性|相对性状|变异|杂交育种|自然选择|生物进化|传染病|病原体|抗原|抗体|免疫|疫苗|健康生活方式', w:'遗传|变异|免疫|进化' }
+    },
+    '地理': {
+      '初一上': { s:'经线|纬线|经度|纬度|本初子午线|赤道|地球自转|时差|地球公转|四季更替|五带|比例尺|等高线|方向|大洲|大洋|太平洋|板块|火山地震|天气与气候|气温|降水|气候类型|热带雨林|人口增长|聚落|人种|语言宗教|发达国家|发展中国家', w:'地图|地球|经纬' },
+      '初一下': { s:'亚洲|东南亚|印度|俄罗斯|日本|澳大利亚|巴西|美国|中东|撒哈拉以南非洲|欧洲西部|极地地区|南亚|西亚', w:'国家|地区|资源' },
+      '初二上': { s:'疆域|省级行政区|简称|黑河|腾冲|民族分布|地形|地势|三级阶梯|季风|气候复杂多样|长江|黄河|地上河|凌汛|自然资源|耕地|草地|水资源|南水北调|农业|工业|铁路干线|交通运输', w:'中国|地形|河流|资源' },
+      '初二下': { s:'四大地理区域|北方地区|南方地区|西北地区|青藏地区|东北三省|黄土高原|长江三角洲|香港|澳门|台湾|新疆|西藏|生态环境建设|区域的可持续发展', w:'地区|区域|差异' }
+    }
+  };
+  /* 学科级弱信号（不含年级信息），用于分册词库命中太少时兜底判学科 */
+  var SUBJ_EXTRA = {
+    '语文': '选择下列|加点字|注音|字形|词语|病句|修改病句|修辞|近义词|反义词|标点|文学常识|名著|阅读理解|赏析|翻译下列|默写|作文|材料|作者|中心|段落|句子',
+    '数学': '计算|化简|求值|解方程|解不等式|已知|则下列|求证|证明|如图|面积|体积|周长|周长|坐标|函数|概率|取值范围|填空|解得',
+    '英语': '单词|短语|语法|选择填空|完形填空|书面表达|阅读理解|词汇|翻译|下列各题|选出|fill|choose',
+    '物理': '小球|物块|木块|光滑|水平面|斜面|电路|灯泡|电流表|电压表|滑动变阻器|匀速|竖直|溢水杯|杠杆平衡|弹簧测力计',
+    '化学': '下列物质|下列说法|生成|沉淀|气泡|溶液|固体|滤液|滤渣|实验装置|试管|灼烧|足量|适量|恰好完全反应',
+    '生物': '下列有关|叙述正确的是|推测|下列叙述|生物|细胞|器官|结构|功能|适应|生态',
+    '地理': '读图回答|据图|说出|简述|该地区|该地|分布|气候|地形|河流|纬度|地形区|省区|国家'
+  };
+
+  // 匹配前把书名号、引号、顿号等标点去掉：题干常写成「《岳阳楼记》」而词库是「岳阳楼记」
+  function normForLex(t) {
+    return String(t == null ? '' : t)
+      .replace(/[《》〈〉“”‘’\'\u201c\u201d【】\[\]()（）｛｝{}、，。；：？！,…・·・\-—~＿\s]/g, '')
+      .replace(/\./g, '');
+  }
+  function lexTerms(str) { return String(str || '').split('|').filter(Boolean); }
+
+  // 预先把词库归一化（只做一次），匹配时对文本同样归一化
+  var LEX_N = (function () {
+    var out = {};
+    for (var subj in GRADE_LEX) {
+      out[subj] = {};
+      for (var key in GRADE_LEX[subj]) {
+        out[subj][key] = {
+          s: lexTerms(GRADE_LEX[subj][key].s).map(normForLex).filter(Boolean),
+          w: lexTerms(GRADE_LEX[subj][key].w).map(normForLex).filter(Boolean)
+        };
+      }
+    }
+    return out;
+  })();
+  var EXTRA_N = (function () {
+    var out = {};
+    for (var k in SUBJ_EXTRA) out[k] = lexTerms(SUBJ_EXTRA[k]).map(normForLex).filter(Boolean);
+    return out;
+  })();
+
+  /* 英文题干里没有中文单元词，按句子形态补强信号（权重 2 = 该册典型语法） */
+  var EN_SHAPE = [
+    { key: '初二上', w: 2, tag: '语法：一般将来时与比较级', re: /\b(will|going to|won\u2019t|won't)\b|\bmore\s+\w+\s+than\b|\b\w(er|ier)\s+than\b|\bthe\s+most\b/i },
+    { key: '初二下', w: 2, tag: '语法：一般过去时与现在完成时', re: /\b(yesterday|last\s+(week|month|year|summer|winter|Sunday)|\d+\s+days\s+ago|ago)\b|\b(has|have)\s+(been|gone|seen|done|lived|learned|studied|known|collected|written)\b/i },
+    { key: '初三上', w: 2, tag: '语法：定语从句', re: /\b(which|who|whom|whose)\b[\s\w'’]*\b(is|are|was|were|can|do|does|did|\w+ed\b)/i },
+    { key: '初三上', w: 2, tag: '语法：被动语态', re: /\b(is|are|was|were|be|been)\s+(done|made|built|taken|given|held|written|invented|used|called|named|seen)\b/i },
+    { key: '初三上', w: 2, tag: '语法：情态动词推测与 used to', re: /\bmust\s+(be|have)\b|\bcould\s+be\b|\bused\s+to\b/i },
+    { key: '初三上', w: 2, tag: '语法：定语从句', re: /\b([A-D]|[a-d])[.)）]?\s*(who|which|whom|whose)\b/i },
+    { key: '初三上', w: 2, tag: '语法：情态动词推测表', re: /\b(that|which|who)\b[\s\w'’]{0,40}\b(must|can\u2019t|cannot|might)\b/i },
+    { key: '初一上', w: 1, tag: '语法：be动词与物主代词', re: /\b(am|is|are)\b.*\b(my|your|his|her|this|these|that|those)\b/i }
+  ];
+
+  function lexHit(text, terms, weight) {
+    var score = 0, hits = [];
+    for (var i = 0; i < terms.length; i++) {
+      var t = terms[i];
+      if (t && text.indexOf(t) >= 0) { score += weight; if (hits.indexOf(t) < 0) hits.push(t); }
+    }
+    return { score: score, hits: hits };
+  }
+
+  /* 学科 + 分册 判定。返回：
+     { subject, subjectConf, subjectScore, subjectHits,
+       grade, term, gradeConf, gradeScore, gradeHits, points } */
+  function classifyQuestion(text, forceSubject) {
+    var raw = String(text || '');
+    var res = { subject:'', subjectConf:'low', subjectScore:0, subjectHits:[], strongHits:[],
+                grade:'', term:'', gradeConf:'low', gradeScore:0, gradeHits:[], points:[] };
+    var norm = normForLex(raw);
+    var cjkCount = (raw.match(/[\u4e00-\u9fa5]/g) || []).length;
+    if (!norm.length || (!cjkCount && norm.replace(/[A-Za-z]/g,'').length < 2 && raw.replace(/[\s]/g,'').length < 8)) return res;
+
+    var subjects = Object.keys(LEX_N);
+    var scores = {}, hitsMap = {}, strongMap = {};
+    var i, k, bestSubject = '', bestScore = 0, second = 0;
+
+    // 1) 结构性强信号
+    var letters = (raw.match(/[A-Za-z]/g) || []).length;
+    var total = letters + cjkCount;
+    var mathSym = (raw.match(/[=×÷√∠△∥⊥π°²³]/g) || []).length;
+    if (total >= 6 && letters / total > 0.55) { scores['英语'] = (scores['英语']||0) + 3; hitsMap['英语'] = ['英文题干']; }
+    else if (total >= 10 && letters / total > 0.28) { scores['英语'] = (scores['英语']||0) + 1; }
+    if (!scores['数学'] && mathSym >= 3) { scores['数学'] = (scores['数学']||0) + 2; hitsMap['数学'] = ['数学符号']; }
+
+    // 2) 分册词库命中（学科总分 = 各册强命中 + 至多 2 分弱命中）
+    var perSubjectTerm = {};
+    for (i = 0; i < subjects.length; i++) {
+      var subj = subjects[i];
+      var book = LEX_N[subj], bookScores = {}, subjTotal = 0, subjHits = [], subjStrong = [];
+      for (k in book) {
+        var hs = lexHit(norm, book[k].s, 2);
+        var hw = lexHit(norm, book[k].w, 1);
+        bookScores[k] = { score: hs.score + hw.score, strong: hs.hits, hits: hs.hits.concat(hw.hits) };
+        subjTotal += hs.score + Math.min(hw.score, 2);
+        subjHits = subjHits.concat(hs.hits, hw.hits);
+        subjStrong = subjStrong.concat(hs.hits);
+      }
+      // 英文形态信号：直接给对应分册加分
+      if (subj === '英语' && letters / Math.max(1, total) > 0.2) {
+        for (var e = 0; e < EN_SHAPE.length; e++) {
+          if (EN_SHAPE[e].re.test(raw)) {
+            if (EN_SHAPE[e].tag && subjStrong.indexOf(EN_SHAPE[e].tag) < 0) subjStrong.push(EN_SHAPE[e].tag);
+            var bk = EN_SHAPE[e].key;
+            if (!bookScores[bk]) bookScores[bk] = { score: 0, strong: [], hits: [] };
+            bookScores[bk].score += EN_SHAPE[e].w;
+            subjTotal += EN_SHAPE[e].w;
+          }
+        }
+      }
+      scores[subj] = (scores[subj] || 0) + subjTotal;
+      hitsMap[subj] = (hitsMap[subj] || []).concat(subjHits);
+      strongMap[subj] = (strongMap[subj] || []).concat(subjStrong);
+      perSubjectTerm[subj] = bookScores;
+    }
+    // 3) 学科级弱信号
+    for (k in EXTRA_N) {
+      var ex = lexHit(norm, EXTRA_N[k], 1);
+      if (ex.score) scores[k] = (scores[k] || 0) + Math.min(ex.score, 3);
+    }
+    for (i = 0; i < subjects.length; i++) {
+      var v = scores[subjects[i]] || 0;
+      if (v > bestScore) { second = bestScore; bestScore = v; bestSubject = subjects[i]; }
+      else if (v > second) second = v;
+    }
+    res.subject = forceSubject || (bestScore >= 1 ? bestSubject : '');
+    if (res.subject) {
+      res.subjectConf = (bestScore >= 5 || (bestScore >= 2 && bestScore >= second * 2)) ? 'high'
+                        : (bestScore >= 3 ? 'mid' : 'low');
+      res.subjectScore = bestScore;
+      res.subjectHits = (hitsMap[res.subject] || []).slice(0, 6);
+      res.strongHits = (strongMap[res.subject] || []).slice(0, 6);
+    }
+
+    // 4) 分册（年级 + 上下册）判定
+    var grade = '', term = '', gScore = 0, gHits = [];
+    if (res.subject && perSubjectTerm[res.subject]) {
+      var bs = perSubjectTerm[res.subject], bk2, best = null, sec = 0;
+      for (bk2 in bs) {
+        var o = bs[bk2];
+        if (!best || o.score > best.score) { if (best) sec = best.score; best = { key: bk2, score: o.score, strong: o.strong, hits: o.hits }; }
+        else if (o.score > sec) sec = o.score;
+      }
+      if (best && best.score >= 2) {
+        grade = best.key.slice(0, 2); term = best.key.slice(2) === '下' ? '下册' : '上册';
+        gScore = best.score; gHits = (best.strong && best.strong.length) ? best.strong : best.hits;
+        res.gradeConf = (gScore >= 4 || (gScore >= 2 && gScore >= sec * 2)) ? 'high' : 'mid';
+      } else if (res.subject === '化学') {   // 初中化学全在九年级（人教版）
+        grade = '初三'; term = ''; gScore = 1; res.gradeConf = 'mid';
+      } else if (best && best.score === 1) {
+        grade = best.key.slice(0, 2); term = best.key.slice(2) === '下' ? '下册' : '上册';
+        gScore = 1; gHits = best.hits; res.gradeConf = 'low';
+      }
+    }
+    res.grade = grade; res.term = term; res.gradeScore = gScore;
+    res.gradeHits = gHits.slice(0, 6);
+
+    // 建议知识点标签：只取强命中的单元词，避免把主题词当知识点；英文/符号信号不进标签
+    var pts = [];
+    res.gradeHits.concat(res.strongHits).forEach(function (t) {
+      var show = t;
+      if (!t || t === '英文题干' || t === '数学符号' || show.length < 2 || show.length > 14) return;
+      if (/^[a-z]/.test(show) && show.indexOf('语法：') !== 0) return;   // 跳过 since/who 之类的英文词
+      if (pts.indexOf(show) < 0) pts.push(show);
+    });
+    res.points = pts.slice(0, 4);
+    return res;
+  }
 
   /* ============ 数据层 ============ */
   var Store = {
@@ -87,6 +314,8 @@
   var App = {
     editingId: '',
     currentImage: '',
+    selectedSubject: '', selectedGrade: '', selectedTerm: '',
+    classifyLocked: false, classifyHint: '',
     quizQueue: [], quizIndex: 0, quizShowAnswer: false, quizResult:{mastered:0,again:0},
 
     init: function () {
@@ -94,6 +323,9 @@
       this.fillSelect('f-error', ERROR_TYPES, '全部错因');
       this.fillSelect('f-errtype', ERROR_TYPES);
       this.fillSelect('bank-subject', SUBJECTS, '全部学科');
+      this.fillSelect('f-subj-filter', SUBJECTS_MAIN, '全部学科');
+      this.fillSelect('f-grade-filter', GRADES, '全部年级');
+      this.initClassify();
       var savedKey = localStorage.getItem(OCR_KEY_STORAGE) || '';
       var keyInput = document.getElementById('ocr-key');
       if (keyInput) keyInput.value = savedKey;
@@ -139,11 +371,15 @@
       var keyword = (document.getElementById('f-keyword')||{}).value || '';
       var diffFilter = (document.getElementById('f-diff-filter')||{}).value || '';
       var error = (document.getElementById('f-error')||{}).value || '';
+      var subjFilter = (document.getElementById('f-subj-filter')||{}).value || '';
+      var gradeFilter = (document.getElementById('f-grade-filter')||{}).value || '';
       keyword = keyword.trim().toLowerCase();
 
       var items = Store.list().filter(function(it){
         if (diffFilter && it.difficulty!==diffFilter) return false;
         if (error && it.errorType!==error) return false;
+        if (subjFilter && it.subject!==subjFilter) return false;
+        if (gradeFilter && it.grade!==gradeFilter) return false;
         if (keyword) {
           var hay = [it.questionText,it.myAnswer,it.correctAnswer].concat(it.knowledgePoints||[]).join(' ').toLowerCase();
           if (hay.indexOf(keyword)===-1) return false;
@@ -175,6 +411,7 @@
         return '<div class="card" onclick="App.edit(\''+it.id+'\')">'+
           '<div class="card-head">'+
             '<span class="badge b-subject">'+esc(it.subject||'未分类')+'</span>'+
+            '<span class="badge b-grade">'+esc((it.grade||'未分类')+(it.gradeTerm&&it.grade!=='未分类'?it.gradeTerm:''))+'</span>'+
             '<span class="badge '+mClass+'">'+MASTERY[mKey]+'</span>'+
             '<span class="card-time">'+time+'</span>'+
           '</div>'+
@@ -212,11 +449,28 @@
       document.getElementById('f-diff').value = '基础';
       document.getElementById('f-mastery').value = 'unmastered';
       document.getElementById('mastery-field').classList.add('hidden');
-      document.getElementById('preview').classList.add('hidden');
-      document.getElementById('imgbox').classList.remove('hidden');
+      this._setPreview('');
       document.getElementById('del-btn').classList.add('hidden');
-      document.getElementById('ocr-status').textContent = '拍照后点云端识别，结果会自动填入题干';
+      document.getElementById('ocr-status').textContent = '拍照后点云端识别，文字会自动填入题干，题中图形按原样保留';
       this.clearOCRReview();
+      this.resetClassify();
+    },
+
+    // 预览图（含框选层）统一显隐：照片节点已包在 #preview-wrap 里，两者必须同步
+    _setPreview: function (src) {
+      var p = document.getElementById('preview');
+      var w = document.getElementById('preview-wrap');
+      var ib = document.getElementById('imgbox');
+      if (src && p) {
+        p.src = src; p.classList.remove('hidden');
+        if (w) w.classList.remove('hidden');
+        if (ib) ib.classList.add('hidden');
+      } else {
+        if (p) p.classList.add('hidden');
+        if (w) w.classList.add('hidden');
+        if (ib) ib.classList.remove('hidden');
+        this.cancelCrop();
+      }
     },
 
     clearOCRReview: function () {
@@ -244,16 +498,16 @@
       document.getElementById('f-mastery').value = it.mastery || 'unmastered';
       document.getElementById('mastery-field').classList.remove('hidden');
       document.getElementById('del-btn').classList.remove('hidden');
-      if (this.currentImage) {
-        document.getElementById('preview').src = this.currentImage;
-        document.getElementById('preview').classList.remove('hidden');
-        document.getElementById('imgbox').classList.add('hidden');
-      } else {
-        document.getElementById('preview').classList.add('hidden');
-        document.getElementById('imgbox').classList.remove('hidden');
-      }
-      document.getElementById('ocr-status').textContent = '拍照后点云端识别，结果会自动填入题干';
+      this._setPreview(this.currentImage);
+      document.getElementById('ocr-status').textContent = '拍照后点云端识别，文字会自动填入题干，题中图形按原样保留';
       this.clearOCRReview();
+      // 编辑已有错题：沿用学生此前确认的学科/年级，不被自动判定覆盖
+      this.selectedSubject = (it.subject && it.subject !== '未分类') ? it.subject : '';
+      this.selectedGrade = (it.grade && it.grade !== '未分类') ? it.grade : '';
+      this.selectedTerm = it.gradeTerm || '';
+      this.classifyLocked = true;
+      this.classifyHint = '沿用已保存的学科与年级，如需修改点上方标签。';
+      this.renderChips();
       this.go('add');
     },
 
@@ -321,9 +575,7 @@
     },
 
     showPickedImage: function (kb) {
-      var p = document.getElementById('preview');
-      p.src = this.currentImage; p.classList.remove('hidden');
-      document.getElementById('imgbox').classList.add('hidden');
+      this._setPreview(this.currentImage);
       this.clearOCRReview();
       if (typeof kb !== 'number') kb = Math.round(this.currentImage.length * 0.75 / 1024);
       this.currentImageKB = kb;
@@ -345,8 +597,10 @@
         imagePath: this.currentImage,
         questionText: qText,
         questionHtml: qHtml,
-        subject: (old && old.subject) || '未分类',
-        grade: (old && old.grade) || '未分类',
+        subject: this.selectedSubject || (old && old.subject) || '未分类',
+        grade: this.selectedGrade || (old && old.grade) || '未分类',
+        gradeTerm: this.selectedTerm || (old && old.gradeTerm) || '',
+        autoClassify: this._lastClassify || null,
         errorType: document.getElementById('f-errtype').value,
         difficulty: document.getElementById('f-diff').value,
         myAnswer: document.getElementById('f-myanswer').value.trim(),
@@ -442,6 +696,7 @@
       var text = document.getElementById('ocr-result').value.trim();
       if (!text) { this.toast('校对区为空'); return; }
       this.fillQuestionHtml(text, append);
+      this.autoClassify();
       this.toast(append ? '已追加到题干' : '已填入题干');
       try { document.getElementById('f-question').focus(); } catch (e) {}
     },
@@ -549,19 +804,76 @@
         .then(function () { btn.disabled = false; });
     },
 
-    /* ---------- 视觉大模型 OCR（经 Cloudflare 代理，Key 藏服务端，页面零配置） ---------- */
+    /* ---------- 视觉大模型识别（转录文字 + 题中图形原样保留） ---------- */
 
-    /* ---------- 视觉模型 Key（仅存本机浏览器，不进公开源码） ---------- */
-    // 视觉识别 Prompt：要求输出纯 HTML 片段，分数用 .frac 结构，保留题号与选项
-    VISION_PROMPT: '这是一道中国初中数学题的照片。请把【印刷体题干】完整转录为 HTML 富文本片段，严格遵循：\n' +
-      '1. 只输出题干的 HTML，不要任何解释、不要 markdown 代码块、不要引言。\n' +
-      '2. 分数必须写成 <span class="frac"><span class="n">分子</span><span class="d">分母</span></span>，例如 5/8 写成 <span class="frac"><span class="n">5</span><span class="d">8</span></span>。\n' +
-      '3. 上标用 <sup>，下标用 <sub>；根号用 √ 符号；乘号用 ×，除号用 ÷。\n' +
-      '4. 保留题号（如"6."）、括号、单位、选项（A/B/C/D）与换行；换行用 <br>。\n' +
-      '5. 填空题括号里的手写答案是学生作答，绝对不要识别；只保留印刷体的空括号（　），不要把整数手写答案套成分数（如把 30 写成 30/1）。\n' +
-      '6. 不要包含红笔/铅笔的手写批改、手写答案、分数得分、页眉页脚（学校/班级/第X页）。\n' +
+    // 转录 Prompt：学科通用；文字转 HTML，题中图形只留占位标记，后续由本机裁剪回填原图
+    VISION_PROMPT: '这是一张中国初中学生的题目照片（可能是语文/数学/英语/物理/化学/生物/地理任一学科）。' +
+      '请完成【印刷体题干】的图文分离转录，输出 HTML 富文本片段，严格遵循：\n' +
+      '1. 只输出一个 HTML 片段，不要任何解释、不要 markdown 代码块、不要引言和结尾语。\n' +
+      '2. 分数写成 <span class="frac"><span class="n">分子</span><span class="d">分母</span></span>；上标用 <sup>，下标用 <sub>；根号用 √；乘号 ×，除号 ÷；换行用 <br>；保留题号、括号、单位与选项。\n' +
+      '3. 【图形保真】凡原卷上以图片形式出现的部分——几何图形、函数图象、统计表与统计图、电路图/实验装置图、实物图、地图、流程图、坐标系图等——一律不要用文字描述、不要用符号拼画、也不要用 <table> 重画，改为在该部分原本出现的位置插入占位标记 <img data-fig="1" alt="一句话说明图里画了什么">，编号从 1 递增；若题干里有"如图/读图/见图/如下表"等字样，把标记紧跟在该字样之后。\n' +
+      '4. 图形内部的标注与数据（坐标刻度、点标号 A/B/C、表格里的数字）不要重复抄进文字，避免与图片内容重复。\n' +
+      '5. 填空题括号里的手写答案是学生作答，绝对不要识别；只保留印刷体空括号（　），不要把整数手写答案套成分数（如把 30 写成 30/1）。\n' +
+      '6. 不要包含红笔/铅笔的手写批改、手写答案、得分、页眉页脚（学校/班级/第X页）。\n' +
       '7. 看不清的字用 □ 代替，不要猜测。\n' +
+      '8. 只转录题干本身：绝不输出解答、分析、注释或"注：/【分析】/解："等补充内容，转录到题干最后一句立刻停止。\n' +
       '现在开始转录：',
+
+    // 图形定位 Prompt：让视觉模型给出图形区域的归一化坐标框（Qwen-VL grounding 习惯格式）
+    FIGURE_PROMPT: '图中是一道初中题目。请找出其中所有【非文字的图形区域】：几何图形、函数图象、统计图与表格、' +
+      '电路图或实验装置图、实物图、地图、流程图、坐标系图等。用 JSON 数组输出，每个图形一项：\n' +
+      '[{"bbox_2d":[x1,y1,x2,y2],"label":"图形类型简述"}]\n' +
+      '坐标按图片宽高的千分比归一化为 0-1000 的整数，须满足 x1<x2、y1<y2，框要包含图形及其字母标注并四周留一点空白。' +
+      '只输出 JSON 数组，不要任何解释；若没有这类图形，输出 []。',
+
+    // 统一发起一次视觉问答（含微信 WebView 大 body 失败后的降档重试），返回模型文本
+    visionAsk: function (prompt, maxTokens, statusEl) {
+      var self = this;
+      var model = (document.getElementById('vision-model') || {}).value || VISION_MODELS[0];
+      function payload(img) {
+        return {
+          model: model, temperature: 0, max_tokens: maxTokens,
+          messages: [{ role: 'user', content: [
+            { type: 'text', text: prompt },
+            { type: 'image_url', image_url: { url: img } }
+          ]}]
+        };
+      }
+      // 简单请求(text/plain + 口令放 body，无预检)优先；403 时回退旧版 header 方式
+      function send(pl) {
+        var simple = Object.assign({}, pl, { accessToken: VISION_PROXY_TOKEN, token: VISION_PROXY_TOKEN });
+        return fetch(VISION_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(simple) })
+          .then(function (r) {
+            if (r.status === 403) {
+              return fetch(VISION_ENDPOINT, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Access-Token': VISION_PROXY_TOKEN }, body: JSON.stringify(pl)
+              });
+            }
+            return r;
+          });
+      }
+      function post(pl) {
+        return send(pl).then(function (r) {
+          return r.json().then(function (d) {
+            if (!r.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
+            var c = d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content;
+            return String(c == null ? '' : c);
+          });
+        });
+      }
+      return post(payload(this.currentImage)).catch(function (err1) {
+        var m = String(err1 && err1.message || err1);
+        if (!/Load failed|Failed to fetch|network|NetworkError/i.test(m) || !self._pickedImg) throw err1;
+        if (statusEl) statusEl.textContent = '首次请求失败，正在降低图片体积重试…';
+        return new Promise(function (resolve, reject) {
+          try {
+            self.compressToLimit(self._pickedImg, 180, function (d2) {
+              post(payload(d2)).then(resolve).catch(reject);
+            });
+          } catch (e2) { reject(err1); }
+        });
+      });
+    },
 
     runVisionOCR: function () {
       var self = this;
@@ -569,7 +881,7 @@
 
       var consented = localStorage.getItem(VISION_CONSENT_STORAGE) === '1';
       if (!consented) {
-        var ok = confirm('视觉大模型识别说明\n\n· 题目照片将经安全服务上传，由视觉模型识别分数、公式等版式，识别率远高于传统 OCR\n· 网页不保存照片副本，第三方会短暂处理该图片用于识别\n· 使用服务端配置的视觉模型，免费模型不产生费用，无需你填写任何 Key\n\n是否同意并继续？');
+        var ok = confirm('视觉大模型识别说明\n\n· 题目照片会经安全服务上传，由视觉模型识别分数、公式等版式，识别率远高于传统 OCR\n· 题目中的图形（几何图、函数图象、电路图、统计图等）会被自动定位并裁剪，按原图样式存进题干，不做重绘\n· 网页不保存照片副本，第三方会短暂处理该图片用于识别\n· 使用服务端配置的视觉模型，免费模型不产生费用，无需你填写任何 Key\n\n是否同意并继续？');
         if (!ok) return;
         localStorage.setItem(VISION_CONSENT_STORAGE, '1');
       }
@@ -578,102 +890,271 @@
       var status = document.getElementById('ocr-status');
       var confEl = document.getElementById('ocr-conf');
       var review = document.getElementById('ocr-review');
+      var wantFig = !!(document.getElementById('opt-figures') || {}).checked;
       btn.disabled = true; review.classList.add('hidden'); confEl.textContent = '';
-      status.textContent = '视觉模型识别中（约 3-8 秒）…';
-
-      var model = (document.getElementById('vision-model') || {}).value || VISION_MODELS[0];
-      var payload = {
-        model: model,
-        messages: [{ role: 'user', content: [
-          { type: 'text', text: self.VISION_PROMPT },
-          { type: 'image_url', image_url: { url: this.currentImage } }
-        ]}],
-        max_tokens: 1500,
-        temperature: 0
-      };
-
       var kb = this.currentImageKB || Math.round(this.currentImage.length * 0.75 / 1024);
       status.textContent = '视觉模型识别中（图片 ' + kb + ' KB，约 3-8 秒）…';
 
-      // 发送请求：简单请求(text/plain + 口令放 body，无预检)优先；403 时回退旧版 header 方式。
-      function send(pl) {
-        var simplePayload = Object.assign({}, pl, { accessToken: VISION_PROXY_TOKEN, token: VISION_PROXY_TOKEN });
-        return fetch(VISION_ENDPOINT, {
-          method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(simplePayload)
-        })
-        .then(function (r) {
-          if (r.status === 403) {
-            return fetch(VISION_ENDPOINT, {
-              method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Access-Token': VISION_PROXY_TOKEN }, body: JSON.stringify(pl)
-            });
+      this.visionAsk(this.VISION_PROMPT, 1500, status)
+        .then(function (content) {
+          var html = String(content).trim()
+            .replace(/^```(?:html)?\s*/i, '').replace(/```\s*$/, '').trim();
+          if (!html) throw new Error('视觉模型未返回内容');
+          var wanted = (html.match(/<img[^>]*data-fig/gi) || []).length;
+          if (!wanted || !wantFig) {
+            if (wanted && !wantFig) status.textContent = '文字已转录（未勾选"保留题中图形"，图形位置仅留文字提示）';
+            return self.attachFigures(html, []);
           }
-          return r;
-        });
-      }
-
-      var fetchChain = send(payload).then(function (r) {
-        return r.json().then(function (d) { if (!r.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status)); return d; });
-      })
-      // 网络层失败（疑似 body 过大）：把图片降档重压缩后再试一次（680px/0.5），仍走同一通道。
-      .catch(function (err1) {
-        var m = String(err1 && err1.message || err1);
-        if (!/Load failed|Failed to fetch|network|NetworkError/i.test(m) || !self._pickedImg) throw err1;
-        status.textContent = '首次请求失败，正在降低图片体积重试…';
-        return new Promise(function (resolve, reject) {
+          status.textContent = '文字已转录，正在定位题中图形（' + wanted + ' 处）…';
+          return self.visionAsk(self.FIGURE_PROMPT, 600, status)
+            .then(function (txt) { return self.attachFigures(html, self.parseBoxes(txt)); })
+            .catch(function () { return self.attachFigures(html, []); });   // 定位失败不阻断文字入库
+        })
+        .then(function (att) {
+          var safe = sanitizeVisionHtml(att.html);
+          self.fillQuestionRawHtml(safe);
+          document.getElementById('ocr-result').value = richHtmlToText(safe);
+          review.classList.remove('hidden');
+          var figTxt;
+          if (!att.wanted) figTxt = '本题为纯文字题';
+          else if (att.attached) figTxt = '题中图形 ' + att.attached + '/' + att.wanted + ' 处已按原图保留';
+          else figTxt = '图形未自动定位，可点「手动框选题中图形」补图';
+          confEl.innerHTML = '<b style="color:var(--green)">识别完成 · 文字已转富文本 · ' + figTxt + '</b>';
+          status.textContent = '识别完成：文字转成富文本（分数为上下结构），图形保留原样式';
+          self.autoClassify();      // 顺带自动判定学科与人教版年级
+          self.toast('识别完成');
           try {
-            self.compressToLimit(self._pickedImg, 180, function (data2, kb2) {
-              var pl2 = JSON.parse(JSON.stringify(payload));
-              pl2.messages[0].content[1].image_url.url = data2;
-              status.textContent = '视觉模型识别中（已降档至 ' + kb2 + ' KB 重试）…';
-              send(pl2).then(function (r) {
-                r.json().then(function (d) { if (!r.ok) reject(new Error(d.message || d.error || ('HTTP ' + r.status))); else resolve(d); });
-              }).catch(reject);
-            });
-          } catch (e2) { reject(err1); }
-        });
-      })
-      .then(function (d) {
-        var content = d.choices && d.choices[0] && d.choices[0].message && d.choices[0].message.content || '';
-        var html = String(content).trim();
-        // 清理模型可能的 markdown 代码块围栏
-        html = html.replace(/^```(?:html)?\s*/i, '').replace(/```\s*$/, '').trim();
-        if (!html) { status.textContent = '视觉模型未返回内容'; self.toast('未识别到内容'); return; }
-        // 清洗后填入题干（扩展白名单支持 .frac 分数结构）
-        var safe = sanitizeVisionHtml(html);
-        self.fillQuestionRawHtml(safe);
-        document.getElementById('ocr-result').value = richHtmlToText(safe);
-        review.classList.remove('hidden');
-        confEl.innerHTML = '<b style="color:var(--green)">视觉识别完成 · 已填入题干</b>';
-        status.textContent = '识别完成，题干已按 HTML 富文本呈现（分数为上下结构）';
-        self.toast('视觉识别完成');
+            var q = document.getElementById('f-question');
+            q.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            q.classList.add('ocr-flash');
+            setTimeout(function () { q.classList.remove('ocr-flash'); }, 1200);
+          } catch (e) {}
+        })
+        .catch(function (err) {
+          var msg = String(err && err.message || err);
+          var friendly;
+          if (/Failed to fetch|NetworkError|Load failed|fetch failed|network/i.test(msg)) {
+            friendly = '无法连接识别服务，请检查网络后重试';
+          } else if (/401|403|unauthor|forbidden/i.test(msg)) {
+            friendly = '服务暂不可用（访问被拒绝），请稍后重试';
+          } else if (/404|not found/i.test(msg)) {
+            friendly = '识别服务地址异常，请联系管理员';
+          } else {
+            friendly = msg.slice(0, 120);
+          }
+          var show = friendly + '〔' + msg.slice(0, 60) + '〕';
+          status.textContent = '视觉识别失败：' + show;
+          if (confEl) confEl.innerHTML = '<b style="color:#e74c3c">识别失败：' + show + '</b>';
+          self.toast('识别失败：' + show);
+          console.error('[视觉识别] 完整错误：', err);
+        })
+        .then(function () { btn.disabled = false; });
+    },
+
+    /* ---------- 题中图形：坐标解析 → 本机裁剪 → 原样内嵌 ---------- */
+
+    // 解析模型返回的图形框；兼容 0-1000 归一化与绝对像素两种口径
+    parseBoxes: function (txt) {
+      var t = String(txt || '').replace(/```/g, '').trim();
+      var out = [], a = t.indexOf('['), b = t.lastIndexOf(']');
+      if (a >= 0 && b > a) {
         try {
-          var q = document.getElementById('f-question');
-          q.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          q.classList.add('ocr-flash');
-          setTimeout(function () { q.classList.remove('ocr-flash'); }, 1200);
-        } catch (e) {}
-      })
-      .catch(function (err) {
-        var msg = String(err && err.message || err);
-        var friendly;
-        if (/Failed to fetch|NetworkError|Load failed|fetch failed|network/i.test(msg)) {
-          friendly = '无法连接识别服务，请检查网络后重试';
-        } else if (/401|403|unauthor|forbidden/i.test(msg)) {
-          friendly = '服务暂不可用（访问被拒绝），请稍后重试';
-        } else if (/404|not found/i.test(msg)) {
-          friendly = '识别服务地址异常，请联系管理员';
-        } else {
-          friendly = msg.slice(0, 120);
-        }
-        // 页面内暴露真实错误摘要，便于微信内截图精准定位
-        var detail = msg.slice(0, 60);
-        var show = friendly + '〔' + detail + '〕';
-        status.textContent = '视觉识别失败：' + show;
-        if (confEl) confEl.innerHTML = '<b style="color:#e74c3c">识别失败：' + show + '</b>';
-        self.toast('识别失败：' + show);
-        console.error('[视觉识别] 完整错误：', err);
-      })
-      .then(function () { btn.disabled = false; });
+          var arr = JSON.parse(t.slice(a, b + 1));
+          if (Array.isArray(arr)) arr.forEach(function (o) {
+            if (o && Array.isArray(o.bbox_2d) && o.bbox_2d.length === 4) out.push({ bbox: o.bbox_2d, label: o.label || '题中图形' });
+            else if (Array.isArray(o) && o.length === 4) out.push({ bbox: o, label: '题中图形' });
+          });
+        } catch (e) { out = []; }
+      }
+      if (!out.length) {   // JSON 解析失败时退化为正则捞四元组
+        var re = /\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]/g, m;
+        while ((m = re.exec(t))) out.push({ bbox: [+m[1], +m[2], +m[3], +m[4]], label: '题中图形' });
+      }
+      var maxV = 0;
+      out.forEach(function (o) { o.bbox.forEach(function (v) { if (+v > maxV) maxV = +v; }); });
+      var abs = maxV > 1000;   // 超过 1000 判定为绝对像素坐标
+      return out.map(function (o) { return { bbox: o.bbox.map(function (v) { return +v; }), label: o.label, abs: abs }; })
+        .filter(function (o) { return o.bbox.every(function (v) { return isFinite(v); }); })
+        .sort(function (p, q) { return (p.bbox[1] - q.bbox[1]) || (p.bbox[0] - q.bbox[0]); }); // 按阅读顺序
+    },
+
+    // 按归一化比例从当前照片裁剪（白底、限长边、限体积），返回 dataURL
+    cropFraction: function (x1, y1, x2, y2) {
+      var self = this;
+      return new Promise(function (resolve, reject) {
+        if (!self.currentImage) { reject(new Error('没有照片')); return; }
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+            var xa = Math.max(0, Math.min(x1, x2)), xb = Math.min(1, Math.max(x1, x2));
+            var ya = Math.max(0, Math.min(y1, y2)), yb = Math.min(1, Math.max(y1, y2));
+            var sw = Math.max(8, Math.round((xb - xa) * W)), sh = Math.max(8, Math.round((yb - ya) * H));
+            var scale = Math.min(1, FIG_MAX_SIDE / Math.max(sw, sh));
+            var cw = Math.max(1, Math.round(sw * scale)), ch = Math.max(1, Math.round(sh * scale));
+            var canvas = document.createElement('canvas');
+            canvas.width = cw; canvas.height = ch;
+            var ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
+            ctx.drawImage(img, Math.round(xa * W), Math.round(ya * H), sw, sh, 0, 0, cw, ch);
+            var q = 0.86, data = canvas.toDataURL('image/jpeg', q), i, kbx;
+            for (i = 0; i < 4; i++) {
+              kbx = Math.round(data.length * 0.75 / 1024);
+              if (kbx <= FIG_TARGET_KB) break;
+              q = Math.max(0.4, q * 0.78); data = canvas.toDataURL('image/jpeg', q);
+            }
+            resolve({ data: data, w: cw, h: ch, kb: Math.round(data.length * 0.75 / 1024) });
+          } catch (e) { reject(e); }
+        };
+        img.onerror = function () { reject(new Error('照片解码失败')); };
+        img.src = self.currentImage;
+      });
+    },
+
+    cropFigure: function (box) {
+      var self = this;
+      return new Promise(function (resolve, reject) {
+        if (!self.currentImage) { reject(new Error('没有照片')); return; }
+        var img = new Image();
+        img.onload = function () {
+          var W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+          var f = box.abs ? [box.bbox[0] / W, box.bbox[1] / H, box.bbox[2] / W, box.bbox[3] / H]
+                          : [box.bbox[0] / 1000, box.bbox[1] / 1000, box.bbox[2] / 1000, box.bbox[3] / 1000];
+          // 四周留白：模型给的框常紧贴图形边缘，会切掉字母标注
+          self.cropFraction(f[0] - FIG_PAD_X, f[1] - FIG_PAD_Y, f[2] + FIG_PAD_X, f[3] + FIG_PAD_Y)
+            .then(resolve).catch(reject);
+        };
+        img.onerror = function () { reject(new Error('照片解码失败')); };
+        img.src = self.currentImage;
+      });
+    },
+
+    // 把模型留下的 <img data-fig="N"> 占位替换成裁剪好的原图（按阅读顺序逐位配对）
+    attachFigures: function (html, boxes) {
+      var self = this;
+      var marks = [], re = /<img[^>]*\bdata-fig\s*=\s*["']?(\d+)["']?[^>]*>/gi, m;
+      while ((m = re.exec(html))) marks.push({ full: m[0], pos: m.index, idx: +m[1], raw: m[0] });
+      if (!marks.length) return Promise.resolve({ html: html, attached: 0, wanted: 0, extra: boxes.length });
+
+      var chain = Promise.resolve([]);
+      marks.forEach(function (mk, k) {
+        chain = chain.then(function (acc) {
+          function miss(reason) {
+            return acc.concat([{ pos: mk.pos, len: mk.full.length, ok: 0,
+              out: '<span class="qfig-miss">［图形' + mk.idx + '：' + reason + '］</span>' }]);
+          }
+          var box = boxes[k];
+          if (!box) return miss('未定位到，可用「手动框选题中图形」补图');
+          return self.cropFigure(box).then(function (r) {
+            var am = /alt\s*=\s*"([^"]*)"/i.exec(mk.raw) || /alt\s*=\s*'([^']*)'/i.exec(mk.raw);
+            var alt = am && am[1] ? am[1] : (box.label || '题中图形');
+            return acc.concat([{ pos: mk.pos, len: mk.full.length, ok: 1,
+              out: '<img class="qfig" src="' + r.data + '" alt="' + esc(alt) + '">' }]);
+          }).catch(function () { return miss('裁剪失败，可用「手动框选题中图形」补图'); });
+        });
+      });
+      return chain.then(function (list) {
+        var out = '', last = 0, attached = 0;
+        list.forEach(function (r) {
+          if (r.pos < last) return;                       // 重叠匹配兜底，跳过
+          out += html.slice(last, r.pos) + r.out;
+          last = r.pos + r.len;
+          if (r.ok) attached++;
+        });
+        out += html.slice(last);
+        return { html: out, attached: attached, wanted: marks.length, extra: Math.max(0, boxes.length - marks.length) };
+      });
+    },
+
+    /* ---------- 手动框选题中图形（自动定位失败的兜底，也支持不识别只贴图） ---------- */
+    _cropping: false, _cropStart: null, _cropEnd: null,
+
+    startCrop: function () {
+      if (!this.currentImage) { this.toast('请先选择照片'); return; }
+      var wrap = document.getElementById('preview-wrap'), pv = document.getElementById('preview'), layer = document.getElementById('crop-layer');
+      if (!wrap || !pv || !layer) { this.toast('当前页面不支持框选，请升级到最新版'); return; }
+      this._setPreview(this.currentImage);
+      layer.classList.remove('hidden'); wrap.classList.add('cropping');
+      this._cropping = true;
+      var tip = document.getElementById('crop-tip');
+      if (tip) tip.classList.remove('hidden');
+      this.toast('在照片上按住拖动，框住题目里的图形');
+    },
+    cancelCrop: function () {
+      var wrap = document.getElementById('preview-wrap'), layer = document.getElementById('crop-layer');
+      this._cropping = false; this._cropStart = null; this._cropEnd = null;
+      if (layer) {
+        layer.classList.add('hidden');
+        var bx = document.getElementById('crop-box'); if (bx) bx.style.display = 'none';
+      }
+      if (wrap) wrap.classList.remove('cropping');
+      var tip = document.getElementById('crop-tip'); if (tip) tip.classList.add('hidden');
+    },
+    _cropPoint: function (ev) {
+      var layer = document.getElementById('crop-layer');
+      var r = layer.getBoundingClientRect();
+      var cx = ev.touches && ev.touches.length ? ev.touches[0].clientX : ev.clientX;
+      var cy = ev.touches && ev.touches.length ? ev.touches[0].clientY : ev.clientY;
+      return {
+        x: Math.max(0, Math.min(1, (cx - r.left) / r.width)),
+        y: Math.max(0, Math.min(1, (cy - r.top) / r.height))
+      };
+    },
+    _bindCrop: function () {
+      var self = this;
+      var layer = document.getElementById('crop-layer'), box = document.getElementById('crop-box');
+      if (!layer || !box || this._cropBound) return;
+      this._cropBound = true;
+      function paint() {
+        var p0 = self._cropStart, p1 = self._cropEnd || self._cropStart;
+        if (!p0) return;
+        box.style.left = (Math.min(p0.x, p1.x) * 100) + '%';
+        box.style.top = (Math.min(p0.y, p1.y) * 100) + '%';
+        box.style.width = (Math.abs(p1.x - p0.x) * 100) + '%';
+        box.style.height = (Math.abs(p1.y - p0.y) * 100) + '%';
+      }
+      function down(ev) {
+        if (!self._cropping) return;
+        ev.preventDefault();
+        self._cropStart = self._cropPoint(ev); self._cropEnd = null;
+        box.style.display = 'block'; paint();
+      }
+      function move(ev) {
+        if (!self._cropping || !self._cropStart) return;
+        ev.preventDefault(); self._cropEnd = self._cropPoint(ev); paint();
+      }
+      function up(ev) {
+        if (!self._cropping || !self._cropStart) return;
+        if (ev.preventDefault) ev.preventDefault();
+        var p0 = self._cropStart, p1 = self._cropEnd || p0;
+        var x1 = Math.min(p0.x, p1.x), x2 = Math.max(p0.x, p1.x), y1 = Math.min(p0.y, p1.y), y2 = Math.max(p0.y, p1.y);
+        self._cropStart = null; self._cropEnd = null;
+        box.style.display = 'none';
+        if ((x2 - x1) < 0.02 || (y2 - y1) < 0.02) { self.toast('框选区域太小，请重新拖动'); return; }
+        self.cropFraction(x1, y1, x2, y2).then(function (r) {
+          self.insertFigure(r.data, '手动框选的题中图形');
+          self.cancelCrop();
+        }).catch(function (e) { self.toast('裁剪失败：' + String(e && e.message || e).slice(0, 40)); });
+      }
+      layer.addEventListener('mousedown', down);
+      layer.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+      layer.addEventListener('touchstart', down, { passive: false });
+      layer.addEventListener('touchmove', move, { passive: false });
+      layer.addEventListener('touchend', up, { passive: false });
+    },
+
+    // 把一张图形图插入题干（优先插到光标处，否则追加到末尾）
+    insertFigure: function (src, alt) {
+      var el = document.getElementById('f-question');
+      if (!el) return;
+      var html = '<img class="qfig" src="' + src + '" alt="' + esc(alt || '题中图形') + '"><br>';
+      el.focus();
+      var done = false;
+      try { done = document.execCommand('insertHTML', false, html); } catch (e) { done = false; }
+      if (!done) el.innerHTML += html;
+      this.autoClassify();
+      this.toast('图形已按原样插入题干');
     },
 
     // 网络自检：在页面内逐项探测，输出微信 WebView 的真实失败环节，便于一次截图定位。
@@ -1121,6 +1602,125 @@
       event.target.value = '';
     },
 
+    /* ---------- 学科 / 人教版年级：自动判定 + 手动纠正 ---------- */
+    resetClassify: function () {
+      this.selectedSubject = ''; this.selectedGrade = ''; this.selectedTerm = '';
+      this.classifyLocked = false; this._lastClassify = null;
+      this.classifyHint = '录入或识别题干后会自动判定学科与年级（按人教版教材），点标签可手动修改。';
+      this.renderChips();
+    },
+
+    renderChips: function () {
+      var self = this;
+      var sb = document.getElementById('f-subject-chips');
+      if (sb) {
+        var html = SUBJECTS_MAIN.map(function (x) {
+          return '<button type="button" class="chip' + (self.selectedSubject === x ? ' on' : '') + '" onclick="App.setSubject(\'' + x + '\',true)">' + x + '</button>';
+        }).join('');
+        html += '<button type="button" class="chip' + (this.selectedSubject === '其他' ? ' on' : '') + '" onclick="App.setSubject(\'其他\',true)">其他</button>';
+        sb.innerHTML = html;
+      }
+      var gb = document.getElementById('f-grade-chips');
+      if (gb) {
+        var h2 = GRADES.map(function (x) {
+          return '<button type="button" class="chip' + (self.selectedGrade === x ? ' on' : '') + '" onclick="App.setGrade(\'' + x + '\',true)">' + x + '</button>';
+        }).join('');
+        h2 += '<span class="chip-sep"></span>' + GRADE_TERMS.map(function (t) {
+          return '<button type="button" class="chip small' + (self.selectedTerm === t ? ' on' : '') + '" onclick="App.setTerm(\'' + t + '\')">' + t + '</button>';
+        }).join('');
+        gb.innerHTML = h2;
+      }
+      var hint = document.getElementById('classify-hint');
+      if (hint) hint.innerHTML = this.classifyHint || '';
+    },
+
+    setSubject: function (sname, fromUser) {
+      if (fromUser) {
+        this.selectedSubject = (this.selectedSubject === sname) ? '' : sname;
+        this.classifyLocked = !!this.selectedSubject;
+        this.classifyHint = this.selectedSubject ? ('已手动指定学科：' + this.selectedSubject + '（不会被自动识别覆盖）')
+                                                 : '已取消手动学科，录入题干后会自动重新判定。';
+      } else {
+        this.selectedSubject = sname;
+      }
+      this.renderChips();
+    },
+    setGrade: function (g, fromUser) {
+      if (fromUser) {
+        this.selectedGrade = (this.selectedGrade === g) ? '' : g;
+        if (!this.selectedGrade) this.selectedTerm = '';
+        this.classifyLocked = !!(this.selectedSubject && this.selectedGrade);
+        this.classifyHint = this.selectedGrade ? ('已手动指定年级：' + this.selectedGrade + (this.selectedTerm || ''))
+                                               : '已取消手动年级，录入题干后会自动重新判定。';
+      }
+      this.renderChips();
+    },
+    setTerm: function (t) {
+      this.selectedTerm = (this.selectedTerm === t) ? '' : t;
+      this.renderChips();
+    },
+
+    // 依据题干文本自动判定学科与分册；手动锁定后不再覆盖
+    autoClassify: function () {
+      var el = document.getElementById('f-question');
+      if (!el || this.classifyLocked) return;
+      var text = richHtmlToText(el.innerHTML);
+      var src = (document.getElementById('f-source') || {}).value || '';
+      var r = classifyQuestion(text + ' ' + src, '');
+      this._lastClassify = { subject: r.subject, subjectConf: r.subjectConf, grade: r.grade,
+                             term: r.term, gradeConf: r.gradeConf, at: Date.now() };
+      var CONF = { high: '高', mid: '中', low: '低' };
+      var parts = [];
+      if (r.subject) {
+        this.selectedSubject = r.subject;
+        parts.push('学科：<b>' + esc(r.subject) + '</b>（置信' + (CONF[r.subjectConf] || '低') +
+          (r.subjectHits.length ? '，命中「' + esc(r.subjectHits.slice(0, 3).join('、')) + '」' : '') + '）');
+      }
+      if (r.grade) {
+        this.selectedGrade = r.grade;
+        this.selectedTerm = r.term || '';
+        parts.push('年级：<b>' + esc(r.grade) + (r.term ? esc(r.term) : '') + '</b>（置信' + (CONF[r.gradeConf] || '低') +
+          (r.gradeHits.length ? '，命中「' + esc(r.gradeHits.slice(0, 3).join('、')) + '」' : '') + '）');
+      }
+      if (!parts.length) parts.push('暂未判定出学科与年级（题干文字太少），请点选标签');
+      else if (!r.grade && r.subject === '化学') parts.push('人教版初中化学全在九年级，年级请按初三确认');
+      else if (!r.grade && r.subject) parts.push('年级未判定，请点选年级');
+      this.classifyHint = parts.join(' · ') +
+        '<br>结果由本机词库按人教版教材推断，可能因教材版本 / 教学进度有偏差，点标签即可修改。';
+      // 知识点标签为空时，用命中的单元词自动补 2-3 个
+      var kn = document.getElementById('f-knowledge');
+      if (kn && !kn.value.trim() && r.points && r.points.length) kn.value = r.points.slice(0, 3).join('、');
+      this.renderChips();
+    },
+
+    // 强制按当前题干重算（清掉手动锁定）
+    reclassify: function () {
+      this.classifyLocked = false;
+      this.selectedSubject = ''; this.selectedGrade = ''; this.selectedTerm = '';
+      this.autoClassify();
+      this.toast('已按题干重新判定');
+    },
+
+    initClassify: function () {
+      var self = this;
+      this.resetClassify();
+      var q = document.getElementById('f-question');
+      if (q) {
+        var tm = null;
+        q.addEventListener('input', function () {
+          if (self.classifyLocked) return;
+          clearTimeout(tm);
+          tm = setTimeout(function () { self.autoClassify(); }, 700);
+        });
+        q.addEventListener('paste', function () {
+          setTimeout(function () { if (!self.classifyLocked) self.autoClassify(); }, 250);
+        });
+      }
+      var sf = document.getElementById('f-source');
+      if (sf) sf.addEventListener('change', function () { if (!self.classifyLocked) self.autoClassify(); });
+      this._bindCrop();
+    },
+
     /* ---------- 启动 ---------- */
     loadFromQuery: function () {
       var params = new URLSearchParams(location.search);
@@ -1153,18 +1753,36 @@ function sanitizeRichHtml(html) {
   // 移除 pt 之类无关属性，收敛 img 到仅 data:image（题目照片以 dataURL 存）
   s = s.replace(/<img([^>]*)>/gi, function (m, attrs) {
     var srcM = /\bsrc\s*=\s*(["'])(data:image\/[^"']+)\1/i.exec(attrs) || /\bsrc\s*=\s*(["'])(https?:\/\/[^"']+)\1/i.exec(attrs);
-    if (!srcM) return '';
     var altM = /\balt\s*=\s*(["'])([^"']*)\1/i.exec(attrs);
-    return '<img src="' + srcM[2] + '"' + (altM ? ' alt="' + altM[2] + '"' : '') + '>';
+    if (!srcM) {
+      // 视觉模型留下的图形占位（无 src）：转为文字提示，避免页面出现裂图，也提醒用户手动补图
+      var figM = /\bdata-fig\s*=\s*["']?(\d+)["']?/i.exec(attrs);
+      if (figM) return '<span class="qfig-miss">［图形' + figM[1] + '：未取到图，可用「手动框选题中图形」补图' +
+        (altM && altM[2] ? '（' + esc(altM[2]).slice(0, 30) + '）' : '') + '］</span>';
+      return '';
+    }
+    // 题图允许 class="qfig"（题干内嵌图形样式），其余 class 一律丢弃
+    var clsM = /\bclass\s*=\s*["'](qfig)["']/i.exec(attrs);
+    return '<img src="' + srcM[2] + '"' + (altM ? ' alt="' + altM[2] + '"' : '') + (clsM ? ' class="' + clsM[1] + '"' : '') + '>';
   });
   // 标签白名单：保留常见排版标签，剥掉其余标签但保留其文字
-  var allow = /^<\/?(b|strong|i|em|u|s|sub|sup|br|div|p|span|ul|ol|li|blockquote|font|img)(\s[^>]*)?\/?>$/i;
+  // 表格类标签放行（题目统计表 / 粘贴的网页题目），并保留 colspan、rowspan 结构属性
+  s = s.replace(/<table[^>]*>/gi, '<table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse;margin:8px auto">');
+  s = s.replace(/<(td|th)(\s[^>]*)?>/gi, function (m, t, attrs) {
+    var keep = '';
+    var cm = /\bcolspan\s*=\s*"?(\d+)"?/i.exec(attrs || '');
+    var rm = /\browspan\s*=\s*"?(\d+)"?/i.exec(attrs || '');
+    if (cm) keep += ' colspan="' + cm[1] + '"';
+    if (rm) keep += ' rowspan="' + rm[1] + '"';
+    return '<' + t + keep + '>';
+  });
+  var allow = /^<\/?(b|strong|i|em|u|s|sub|sup|br|div|p|span|ul|ol|li|blockquote|font|img|table|thead|tbody|tr|td|th)(\s[^>]*)?\/?>$/i;
   s = s.replace(/<[^>]+>/g, function (tag) {
     if (allow.test(tag)) {
       // 对保留标签，收敛 style 只留颜色/字体粗细相关，去掉 position/url 等
       return tag.replace(/\sstyle\s*=\s*(["'])([^"']*)\1/ig, function (sm, q, css) {
         var safeCss = css.split(';').filter(function (rule) {
-          return /^\s*(color|background-color|font-weight|font-style|text-decoration|font-size)\s*:/i.test(rule) && !/url\(|expression|position/i.test(rule);
+          return /^\s*(color|background-color|font-weight|font-style|text-decoration|font-size|border-collapse|border-spacing|margin|text-align)\s*:/i.test(rule) && !/url\(|expression|position/i.test(rule);
         }).join(';');
         return safeCss ? ' style="' + safeCss + '"' : '';
       }).replace(/\scolor\s*=\s*(["']?)[^"'\s>]+\1/ig, '');
